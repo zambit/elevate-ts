@@ -166,13 +166,16 @@
     "*.{ts,tsx,js,jsx,json}": "prettier --write",
     "*.md": [
       "prettier --write",
-      "markdownlint --fix --ignore CHANGELOG.md"
+      "markdownlint --fix --ignore CHANGELOG.md --ignore .changeset"
     ],
     "CHANGELOG.md": [
       "prettier --write",
       "markdownlint --fix --config .markdownlintrc.changelog.json"
     ],
-    ".changeset/*.md": "prettier --write"
+    ".changeset/*.md": [
+      "prettier --write",
+      "markdownlint --fix --disable MD041 --"
+    ]
   },
   "keywords": [
     "functional",

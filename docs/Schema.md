@@ -177,6 +177,35 @@ const Tagged: S.Schema<Tagged> = pipe(
 
 The same pattern applies any time encoders diverge per branch.
 
+### Consuming results
+
+Every schema returns `Validation<Issue, T>`. Two helpers turn a failure's `Issue[]` into something you can display or log, and a third gives non-`Validation` call sites an escape hatch.
+
+```typescript
+flatten(issues: readonly Issue[]): { readonly [path: string]: readonly string[] }
+format(issues: readonly Issue[]): string
+parseOrThrow<T>(schema: Schema<T>, input: unknown): T   // throws SchemaError on failure
+isSchemaError(e: unknown): e is SchemaError             // narrow a caught value
+```
+
+`flatten` groups messages by dotted path — the field-map shape you want for a form or an API 400 body. `format` renders one `path: message` line per issue for logs. Both take the raw `Issue[]`, so
+they drop straight into `Validation.fold`:
+
+```typescript
+import * as V from '@zambit/elevate-ts/Validation';
+
+const r = User(rawInput);
+// { 'tags.1': ['Expected length >= 1'], age: ['must be non-negative'] }
+const fieldErrors = V.isFailure(r) ? S.flatten(r.errors) : {};
+
+// "age: must be non-negative"  — as the onFailure branch of fold
+const summary = V.fold(S.format, () => 'ok')(r);
+```
+
+`parseOrThrow` returns the decoded value directly or throws a `SchemaError` — a plain `Error` (the library stays class-free) branded with `name: 'SchemaError'`, whose `message` is the `format`ted
+issues and whose `.issues` carries the structured `Issue[]`. Narrow a caught value with the `isSchemaError` guard. Reach for it only at boundaries that don't thread `Validation` — everywhere else,
+handle the `Validation` explicitly.
+
 ### Type inference
 
 ```typescript

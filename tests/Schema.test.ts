@@ -19,12 +19,16 @@ import {
   transform,
   serialize,
   deserialize,
+  flatten,
+  format,
+  parseOrThrow,
+  isSchemaError,
   type Schema,
   type Issue,
   type InferOutput
 } from '../src/Schema.js';
 import { pipe } from '../src/Function.js';
-import { Failure, Success, isFailure, isSuccess } from '../src/Validation.js';
+import { Failure, Success, isFailure, isSuccess, fold } from '../src/Validation.js';
 
 describe('Schema', () => {
   describe('primitives', () => {
@@ -515,6 +519,130 @@ describe('Schema', () => {
       expect(isFailure(direct)).toBe(true);
       const ok = Success('ok');
       expect(isSuccess(ok)).toBe(true);
+    });
+  });
+
+  describe('issue formatting and parse helpers', () => {
+    const User = object({
+      name: pipe(string(), minLength(1)),
+      age: pipe(
+        number(),
+        refine<number>((n) => n >= 0, 'must be non-negative')
+      ),
+      tags: array(pipe(string(), minLength(1)))
+    });
+
+    describe('flatten', () => {
+      it('groups messages by dotted path', () => {
+        const r = User({ name: '', age: -1, tags: ['ok'] });
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        expect(flatten(r.errors)).toEqual({
+          name: ['Expected length >= 1'],
+          age: ['must be non-negative']
+        });
+      });
+
+      it('renders array indices as dotted path segments', () => {
+        const r = User({ name: 'a', age: 0, tags: ['ok', ''] });
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        expect(flatten(r.errors)).toEqual({ 'tags.1': ['Expected length >= 1'] });
+      });
+
+      it('accumulates multiple messages at the same path', () => {
+        const issues: Issue[] = [
+          { kind: 'refinement', expected: 'refinement', received: 'string', path: ['pw'], message: 'too short' },
+          { kind: 'refinement', expected: 'refinement', received: 'string', path: ['pw'], message: 'needs a digit' }
+        ];
+        expect(flatten(issues)).toEqual({ pw: ['too short', 'needs a digit'] });
+      });
+
+      it('keys root-level issues by empty string', () => {
+        const r = string()(42);
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        expect(flatten(r.errors)).toEqual({ '': ['Expected string, got number'] });
+      });
+
+      it('returns an empty object for no issues', () => {
+        expect(flatten([])).toEqual({});
+      });
+
+      it('treats a __proto__ path as an ordinary key', () => {
+        // Computed keys throughout: a bare `__proto__:` in a literal sets the
+        // prototype instead of defining an own property.
+        const Weird = object({ ['__proto__']: minLength(1)(string()) });
+        const r = Weird({ ['__proto__']: '' });
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        const out = flatten(r.errors);
+        expect(Object.keys(out)).toEqual(['__proto__']);
+        expect(Object.getOwnPropertyDescriptor(out, '__proto__')?.value).toEqual(['Expected length >= 1']);
+      });
+    });
+
+    describe('format', () => {
+      it('renders one issue per line as path: message', () => {
+        const r = User({ name: '', age: -1, tags: ['ok'] });
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        expect(format(r.errors)).toBe('name: Expected length >= 1\nage: must be non-negative');
+      });
+
+      it('omits the path prefix for root-level issues', () => {
+        const r = number()('x');
+        if (r.tag !== 'Failure') throw new Error('expected Failure');
+        expect(format(r.errors)).toBe('Expected number, got string');
+      });
+
+      it('composes with Validation.fold as the onFailure branch', () => {
+        const r = User({ name: '', age: 5, tags: [] });
+        const msg = fold(
+          (errors: readonly Issue[]) => format(errors),
+          () => 'ok'
+        )(r);
+        expect(msg).toBe('name: Expected length >= 1');
+      });
+
+      it('returns an empty string for no issues', () => {
+        expect(format([])).toBe('');
+      });
+    });
+
+    describe('parseOrThrow', () => {
+      it('returns the decoded value on success', () => {
+        expect(parseOrThrow(User, { name: 'a', age: 5, tags: ['x'] })).toEqual({ name: 'a', age: 5, tags: ['x'] });
+      });
+
+      it('returns the transformed value for a transforming schema', () => {
+        const dateFromIso = pipe(
+          string(),
+          transform<string, Date>(
+            (iso) => new Date(iso),
+            (d) => d.toISOString()
+          )
+        );
+        expect(parseOrThrow(dateFromIso, '2026-05-22T00:00:00.000Z')).toEqual(new Date('2026-05-22T00:00:00.000Z'));
+      });
+
+      it('throws a branded SchemaError on failure', () => {
+        expect(() => parseOrThrow(User, { name: '', age: -1, tags: [] })).toThrow('Schema.parseOrThrow: validation failed');
+      });
+
+      it('carries the structured issues on the thrown error', () => {
+        try {
+          parseOrThrow(User, { name: '', age: -1, tags: [] });
+          throw new Error('expected parseOrThrow to throw');
+        } catch (e) {
+          expect(isSchemaError(e)).toBe(true);
+          if (!isSchemaError(e)) throw new Error('not a SchemaError');
+          expect(e.name).toBe('SchemaError');
+          expect(e.issues.map((i) => i.path)).toEqual([['name'], ['age']]);
+          expect(e.message).toContain('name: Expected length >= 1');
+        }
+      });
+
+      it('isSchemaError rejects unrelated errors and non-errors', () => {
+        expect(isSchemaError(new Error('plain'))).toBe(false);
+        expect(isSchemaError({ name: 'SchemaError', issues: [] })).toBe(false);
+        expect(isSchemaError('nope')).toBe(false);
+      });
     });
   });
 });

@@ -320,3 +320,73 @@ export const deserialize = <T>(schema: Schema<T>, raw: string): Validation.Valid
   }
   return schema(parsed);
 };
+
+// === Issue formatting ===
+
+/** Render an issue's path as a dotted string; the root path renders as ''. */
+const _dottedPath = (path: readonly (string | number)[]): string => path.join('.');
+
+/**
+ * Group issue messages by their dotted path. Multiple issues at the same path
+ * accumulate into one array, preserving order. Root-level issues (empty path)
+ * are keyed by ''.
+ *
+ * Shaped for field-oriented consumers (form error maps, API 400 bodies):
+ *
+ * ```typescript
+ * flatten(errors); // { 'users.3.email': ['Expected match for /.../'], age: ['must be non-negative'] }
+ * ```
+ */
+export const flatten = (issues: readonly Issue[]): { readonly [path: string]: readonly string[] } => {
+  // Accumulate in a Map, not a plain object: a field named '__proto__' would
+  // otherwise read back as Object.prototype rather than a fresh array.
+  const groups = new Map<string, string[]>();
+  for (const issue of issues) {
+    const key = _dottedPath(issue.path);
+    const existing = groups.get(key);
+    if (existing !== undefined) existing.push(issue.message);
+    else groups.set(key, [issue.message]);
+  }
+  return Object.fromEntries(groups);
+};
+
+/**
+ * Render issues as a single human-readable string, one issue per line, as
+ * `path: message` (root-level issues omit the path prefix). Intended for logs
+ * and thrown-error messages, not machine parsing — use `flatten` for that.
+ */
+export const format = (issues: readonly Issue[]): string => issues.map((issue) => (issue.path.length > 0 ? `${_dottedPath(issue.path)}: ${issue.message}` : issue.message)).join('\n');
+
+// === Parsing helpers ===
+
+/**
+ * The error `parseOrThrow` throws when a schema rejects its input: a plain
+ * `Error` (the library stays class-free) branded with `name: 'SchemaError'` and
+ * carrying the structured `issues`, so a caller that catches it can inspect or
+ * reformat them. `message` is the `format`ted rendering. Narrow with
+ * `isSchemaError`.
+ */
+export type SchemaError = Error & {
+  readonly name: 'SchemaError';
+  readonly issues: readonly Issue[];
+};
+
+/** Narrow an unknown caught value to a `SchemaError`. */
+export const isSchemaError = (e: unknown): e is SchemaError =>
+  e instanceof Error && (e as { readonly name?: unknown }).name === 'SchemaError' && Array.isArray((e as { readonly issues?: unknown }).issues);
+
+/**
+ * Decode `input` and return the value directly, throwing a `SchemaError` on
+ * failure. An escape hatch for call sites that do not thread `Validation` — for
+ * everything else, call the schema and handle the `Validation` explicitly.
+ */
+export const parseOrThrow = <T>(schema: Schema<T>, input: unknown): T => {
+  const r = schema(input);
+  if (r.tag === 'Failure') {
+    throw Object.assign(new Error(`Schema.parseOrThrow: validation failed\n${format(r.errors)}`), {
+      name: 'SchemaError' as const,
+      issues: r.errors
+    });
+  }
+  return r.value;
+};
