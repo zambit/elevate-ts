@@ -10,6 +10,7 @@ import {
   object,
   array,
   union,
+  discriminatedUnion,
   optional,
   nullable,
   refine,
@@ -24,6 +25,7 @@ import {
   type InferOutput
 } from '../src/Schema.js';
 import { pipe } from '../src/Function.js';
+import { bigint } from '../src/Codec.js';
 import { Failure, Success, isFailure, isSuccess } from '../src/Validation.js';
 
 describe('Schema', () => {
@@ -175,6 +177,95 @@ describe('Schema', () => {
       if (r.tag === 'Failure') {
         expect(r.errors).toHaveLength(2);
       }
+    });
+  });
+
+  describe('discriminatedUnion combinator', () => {
+    const approvedBranch = object({ status: literal('approved'), approver: string(), approvedAt: string() });
+    const pendingBranch = object({ status: literal('pending') });
+    const Approval = discriminatedUnion('status', { approved: approvedBranch, pending: pendingBranch });
+    const approved = { status: 'approved', approver: 'qa', approvedAt: '2027-01-01T00:00:00.000Z' } as const;
+
+    it('decodes each branch', () => {
+      expect(Approval(approved)).toEqual(Success(approved));
+      expect(Approval({ status: 'pending' })).toEqual(Success({ status: 'pending' }));
+    });
+
+    it('reports only the matching branch issues, with their paths', () => {
+      const r = Approval({ status: 'approved', approver: 1 });
+      expect(isFailure(r) && r.errors.map((e) => e.path)).toEqual([['approver'], ['approvedAt']]);
+    });
+
+    it.each([
+      ['a missing tag', {}, 'undefined'],
+      ['an unknown tag', { status: 'rejected' }, '"rejected"'],
+      ['a non-string tag', { status: 7 }, '7'],
+      ['a prototype key', { status: 'toString' }, '"toString"'],
+      ['an object tag', { status: { x: 1 } }, 'object']
+    ])('gives one issue at the tag path for %s', (_label, input, shown) => {
+      const r = Approval(input);
+      expect(isFailure(r) && r.errors).toEqual([
+        {
+          kind: 'type',
+          expected: 'one of "approved" | "pending"',
+          received: typeof (input as { status?: unknown }).status,
+          path: ['status'],
+          message: `Expected status to be one of "approved" | "pending", got ${shown}`
+        }
+      ]);
+    });
+
+    it.each([null, [approved], 'approved'])('rejects a non-object input: %j', (input) => {
+      const r = Approval(input);
+      expect(isFailure(r) && r.errors[0]!.message).toMatch(/^Expected object, got /);
+    });
+
+    it('round trips every branch through JSON, in either branch order', () => {
+      const reversed = discriminatedUnion('status', { pending: pendingBranch, approved: approvedBranch });
+      [Approval, reversed].forEach((schema) => {
+        expect(serialize(schema, approved)).toEqual(Success(JSON.stringify(approved)));
+        expect(deserialize(schema, JSON.stringify(approved))).toEqual(Success(approved));
+        expect(serialize(schema, { status: 'pending' })).toEqual(Success('{"status":"pending"}'));
+      });
+    });
+
+    it('fixes the field loss that union has with a subset branch first', () => {
+      const lossy = union(pendingBranch, approvedBranch);
+      expect(serialize(lossy, approved)).toEqual(Success('{"status":"approved"}'));
+      expect(serialize(Approval, approved)).toEqual(Success(JSON.stringify(approved)));
+    });
+
+    it('runs each branch encoder, nested in object and array', () => {
+      const Event = discriminatedUnion('kind', {
+        at: object({
+          kind: literal('at'),
+          when: transform(
+            (s: string) => new Date(s),
+            (d: Date) => d.toISOString()
+          )(string())
+        }),
+        count: object({ kind: literal('count'), n: bigint() })
+      });
+      const Log = object({ events: array(Event) });
+      const value = {
+        events: [
+          { kind: 'count' as const, n: 2n ** 60n },
+          { kind: 'at' as const, when: new Date('2027-01-01T00:00:00.000Z') }
+        ]
+      };
+      const json = '{"events":[{"kind":"count","n":"1152921504606846976"},{"kind":"at","when":"2027-01-01T00:00:00.000Z"}]}';
+      expect(serialize(Log, value)).toEqual(Success(json));
+      expect(deserialize(Log, json)).toEqual(Success(value));
+    });
+
+    it('returns a Failure, not a throw, when encoding a value with no matching branch', () => {
+      const r = serialize(Approval, { status: 'rejected' } as unknown as typeof approved);
+      expect(isFailure(r) && r.errors[0]!.message).toBe('serialize failed: Schema.discriminatedUnion: no branch for status "rejected"');
+    });
+
+    it('passes values through when a branch has no encoder', () => {
+      const plain: Schema<{ readonly t: 'p' }> = (input: unknown) => Success(input as { readonly t: 'p' });
+      expect(serialize(discriminatedUnion('t', { p: plain }), { t: 'p' })).toEqual(Success('{"t":"p"}'));
     });
   });
 

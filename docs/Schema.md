@@ -76,13 +76,14 @@ Object combinators prepend the field key to inner paths; array combinators prepe
 
 ### Combinators
 
-| Function            | Behavior                                                    |
-| ------------------- | ----------------------------------------------------------- |
-| `object(shape)`     | Validates each field; accumulates errors across all keys    |
-| `array(item)`       | Validates each index; accumulates errors with indexed paths |
-| `union(...schemas)` | Returns first match; accumulates all errors if none match   |
-| `optional(schema)`  | Accepts `undefined` OR the underlying schema                |
-| `nullable(schema)`  | Accepts `null` OR the underlying schema                     |
+| Function                                 | Behavior                                                                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------- |
+| `object(shape)`                          | Validates each field; accumulates errors across all keys                          |
+| `array(item)`                            | Validates each index; accumulates errors with indexed paths                       |
+| `union(...schemas)`                      | Returns first match; accumulates all errors if none match                         |
+| `discriminatedUnion(key, { tag: s, … })` | Picks the branch from `value[key]` to decode and encode; see the union note below |
+| `optional(schema)`                       | Accepts `undefined` OR the underlying schema                                      |
+| `nullable(schema)`                       | Accepts `null` OR the underlying schema                                           |
 
 ### Refinements
 
@@ -156,26 +157,39 @@ const back = S.deserialize(Event, ser.value);
 - `JSON.stringify` rejects the encoded value (cyclic structures, `BigInt` without a transform, etc.).
 - Any encoder in the schema chain throws.
 
-### Union encoding limitation
+### Union encoding: use `discriminatedUnion` for tagged unions
 
-`union(...schemas)` decoding picks the **first matching branch**. Encoding uses the **first branch's encoder** regardless of which branch the value originated from. This is correct when every branch
-shares the same encoded shape (e.g., `union(string(), literal('foo'))` — all identity) but wrong when branches transform values differently.
+`union(...schemas)` decoding picks the **first matching branch**. Encoding uses the **first branch's encoder** for every value, whichever branch it came from. That is correct only when every branch
+encodes the same way (e.g., `union(string(), literal('foo'))` — all identity).
 
-If you need branch-aware encoding for a union, wrap the union in a `transform` that owns the discriminator:
+It is silently wrong for unions of objects, because `object` encodes only the keys in its own shape:
 
 ```typescript
-type Tagged = { tag: 'a'; v: number } | { tag: 'b'; v: string };
+const Approval = S.union(S.object({ status: S.literal('pending') }), S.object({ status: S.literal('approved'), approver: S.string() }));
 
-const Tagged: S.Schema<Tagged> = pipe(
-  S.union(S.object({ tag: S.literal('a'), v: S.number() }), S.object({ tag: S.literal('b'), v: S.string() })),
-  S.transform<Tagged, Tagged>(
-    (x) => x, // decode: same shape
-    (x) => x // encode: same shape; tag-aware logic would go here if needed
-  )
-);
+S.serialize(Approval, { status: 'approved', approver: 'qa' });
+// Success('{"status":"approved"}') — approver is dropped, and no error is raised
 ```
 
-The same pattern applies any time encoders diverge per branch.
+Wrapping the union in a `transform` does not help: a `transform`'s encoder hands its result to the inner schema's encoder, which is still the union's first branch.
+
+For tagged unions, use `discriminatedUnion`. It reads the tag and uses that branch for both decoding and encoding:
+
+```typescript
+const Approval = S.discriminatedUnion('status', {
+  pending: S.object({ status: S.literal('pending') }),
+  approved: S.object({ status: S.literal('approved'), approver: S.string() })
+});
+
+S.serialize(Approval, { status: 'approved', approver: 'qa' });
+// Success('{"status":"approved","approver":"qa"}')
+```
+
+- The map key is the tag value; the types require each branch's output to carry `key` set to that tag, so a branch filed under the wrong tag does not compile. Tags are strings.
+- A decode failure reports only the matching branch's issues, or a single issue at `[key]` when the tag is missing or unknown, instead of every branch's issues.
+- Branch order does not matter.
+
+Keep `union` for untagged unions whose branches all encode the same way.
 
 ### Type inference
 
@@ -183,7 +197,7 @@ The same pattern applies any time encoders diverge per branch.
 type T = S.InferOutput<typeof someSchema>;
 ```
 
-Works for primitives, objects, arrays, unions, optional, nullable, and transformed schemas. Nested schemas infer recursively.
+Works for primitives, objects, arrays, unions, discriminated unions, optional, nullable, and transformed schemas. Nested schemas infer recursively.
 
 ## Design Notes
 
@@ -207,7 +221,7 @@ Refinements like `minLength` are written as `Schema<T> => Schema<T>` rather than
 - **Async schemas** — defer to a future `SchemaAsync.ts` over `EitherAsync` if real demand appears.
 - **Built-in `email()` / `url()` / `uuid()`** — one-liners over `regex`; ship in a follow-up if there's appetite.
 - **Fantasy Land conformance** — `Schema<T>` is a callable alias, not a typeclass instance. Nothing to expose.
-- **Branch-aware union encoding** — `union` uses the first branch's encoder; users with diverging branches wrap the union in a `transform` (see above).
+- **Branch-aware encoding for untagged unions** — `union` uses the first branch's encoder. Tagged unions are covered by `discriminatedUnion` (see above).
 
 ## See Also
 

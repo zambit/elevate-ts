@@ -216,7 +216,7 @@ See [docs/HTTP.md](./docs/HTTP.md) for comprehensive guide with CloudFlare Worke
 
 ```typescript
 string() | number() | boolean() | literal(v) | null_() | undefined_() | unknown_();
-object(shape) | array(item) | union(...ss) | optional(s) | nullable(s);
+object(shape) | array(item) | union(...ss) | discriminatedUnion(key, branches) | optional(s) | nullable(s);
 refine(pred, msg) | minLength(n) | maxLength(n) | regex(pattern, msg?);
 transform(decodeFn, encodeFn?) | serialize(s, v) | deserialize(s, raw);
 type InferOutput<S> = S extends Schema<infer T> ? T : never;

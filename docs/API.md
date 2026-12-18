@@ -723,7 +723,10 @@ Inspired by [valibot](https://valibot.dev). See [docs/Schema.md](./Schema.md) fo
 
 - **`object<S>(shape: S): Schema<InferShape<S>>`** — Validate each field; accumulate errors across keys with prefixed paths
 - **`array<T>(item: Schema<T>): Schema<readonly T[]>`** — Validate each index; accumulate errors with indexed paths
-- **`union<S extends readonly Schema<unknown>[]>(...schemas: S): Schema<InferOutput<S[number]>>`** — Return first matching schema; accumulate all errors if none match
+- **`union<S extends readonly Schema<unknown>[]>(...schemas: S): Schema<InferOutput<S[number]>>`** — Return first matching schema; accumulate all errors if none match. Encodes every value with the
+  first branch's encoder, so use `discriminatedUnion` for tagged unions
+- **`discriminatedUnion<K, M>(key: K, branches: M): Schema<InferOutput<M[keyof M]>>`** — Tagged union: `branches` maps each tag value to its schema, and the branch for `value[key]` is used to decode
+  and encode, so no branch loses fields. A missing or unknown tag gives one issue at `[key]`
 - **`optional<T>(schema: Schema<T>): Schema<T | undefined>`** — Accept `undefined` OR the underlying schema
 - **`nullable<T>(schema: Schema<T>): Schema<T | null>`** — Accept `null` OR the underlying schema
 

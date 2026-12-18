@@ -190,13 +190,73 @@ const _unionEncode =
  * Union schema: returns the first matching schema; accumulates all errors if
  * none match.
  *
- * Encoding limitation: uses the FIRST branch's encoder. For unions whose
- * branches transform values differently (e.g. one branch is a `transform` and
- * another is a plain primitive), wrap the union in `transform(decode, encode)`
- * with a discriminator-aware custom encoder. See docs/Schema.md.
+ * Encoding limitation: uses the FIRST branch's encoder for every value. When
+ * branches encode differently, values from the other branches are encoded
+ * wrongly. In particular `object` encodes only its own keys, so
+ * `union(object({ status: literal('a') }), object({ status: literal('b'), extra: string() }))`
+ * serializes a `'b'` value WITHOUT `extra`, and no error is raised. For tagged
+ * unions use `discriminatedUnion`, which picks the encoder from the tag. See
+ * docs/Schema.md.
  */
 export const union = <T extends readonly Schema<unknown>[]>(...schemas: T): Schema<InferOutput<T[number]>> =>
   _make<InferOutput<T[number]>>(_unionDecode(schemas), _unionEncode(schemas) as (v: InferOutput<T[number]>) => unknown);
+
+type _Branches = Readonly<Record<string, Schema<unknown>>>;
+
+const _show = (v: unknown): string => (typeof v === 'string' ? JSON.stringify(v) : typeof v === 'object' && v !== null ? _typeName(v) : String(v));
+
+const _branchFor = (branches: _Branches, tag: unknown): Schema<unknown> | undefined => (typeof tag === 'string' && Object.prototype.hasOwnProperty.call(branches, tag) ? branches[tag] : undefined);
+
+const _unknownTag = (key: string, branches: _Branches, tag: unknown): Validation.Validation<Issue, never> => {
+  const expected = `one of ${Object.keys(branches).map(_show).join(' | ')}`;
+  return Validation.Failure([{ kind: 'type', expected, received: _typeName(tag), path: [key], message: `Expected ${key} to be ${expected}, got ${_show(tag)}` }]);
+};
+
+const _discriminatedDecode =
+  <T>(key: string, branches: _Branches): ((input: unknown) => Validation.Validation<Issue, T>) =>
+  (input: unknown): Validation.Validation<Issue, T> => {
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) return _fail('type', 'object', input, `Expected object, got ${_typeName(input)}`);
+    const tag = (input as Record<string, unknown>)[key];
+    const branch = _branchFor(branches, tag);
+    return branch === undefined ? _unknownTag(key, branches, tag) : (branch(input) as Validation.Validation<Issue, T>);
+  };
+
+const _discriminatedEncode =
+  (key: string, branches: _Branches): ((value: unknown) => unknown) =>
+  (value: unknown): unknown => {
+    const tag = (value as Record<string, unknown>)[key];
+    const branch = _branchFor(branches, tag);
+    if (branch === undefined) throw new Error(`Schema.discriminatedUnion: no branch for ${key} ${_show(tag)}`);
+    const enc = branch[_ENCODER];
+    return enc !== undefined ? enc(value) : value;
+  };
+
+/**
+ * Tagged union schema: picks the branch from the value of `key`, for both
+ * decoding and encoding.
+ *
+ * `branches` maps each tag value to the schema for that case, and each
+ * branch's output must carry `key` set to its own tag, which the types enforce.
+ * Tags are strings.
+ *
+ * Unlike `union`, encoding uses the matching branch's encoder, so no branch
+ * loses fields, and a decode failure reports only the matching branch's issues
+ * (or one issue at `[key]` when the tag is missing or unknown).
+ *
+ * @example
+ * ```ts
+ * const Approval = discriminatedUnion('status', {
+ *   approved: object({ status: literal('approved'), approver: string() }),
+ *   pending: object({ status: literal('pending') }),
+ * });
+ * serialize(Approval, { status: 'approved', approver: 'qa' });
+ * // Success('{"status":"approved","approver":"qa"}')
+ * ```
+ */
+export const discriminatedUnion = <K extends string, M extends { readonly [V in keyof M & string]: Schema<{ readonly [P in K]: V }> }>(key: K, branches: M): Schema<InferOutput<M[keyof M]>> => {
+  const map = branches as unknown as _Branches;
+  return _make<InferOutput<M[keyof M]>>(_discriminatedDecode(key, map), _discriminatedEncode(key, map));
+};
 
 const _optionalEncode =
   <T>(schema: Schema<T>) =>

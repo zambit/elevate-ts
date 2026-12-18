@@ -68,3 +68,27 @@ export type UnionOfObjectsOutput = Expect<Equal<S.InferOutput<typeof unionOfObje
 export const serialized = S.serialize(obj, { s: 'x' });
 // @ts-expect-error a number is not a { s: string }
 export const badSerialize = S.serialize(obj, 1);
+
+// --- discriminatedUnion: output type, composition and tag checks ---
+
+export const tagged = S.discriminatedUnion('status', {
+  approved: S.object({ status: S.literal('approved'), approver: S.string() }),
+  pending: S.object({ status: S.literal('pending') })
+});
+
+export type TaggedOutput = Expect<Equal<S.InferOutput<typeof tagged>, { readonly status: 'approved'; readonly approver: string } | { readonly status: 'pending' }>>;
+
+export const taggedAsUnknown: S.Schema<unknown> = tagged;
+export const taggedNested = S.object({ approvals: S.array(tagged) });
+
+export type TaggedNestedOutput = Expect<Equal<S.InferOutput<typeof taggedNested>['approvals'][number], S.InferOutput<typeof tagged>>>;
+
+export const taggedSerialized = S.serialize(tagged, { status: 'approved', approver: 'qa' });
+// @ts-expect-error an approved value must carry its approver
+export const taggedMissingField = S.serialize(tagged, { status: 'approved' });
+
+// @ts-expect-error a branch registered under 'a' must have the tag literal 'a'
+export const mismatchedTag = S.discriminatedUnion('status', { a: S.object({ status: S.literal('b') }) });
+
+// @ts-expect-error every branch must carry the key field
+export const missingKey = S.discriminatedUnion('status', { a: S.object({ other: S.string() }) });
